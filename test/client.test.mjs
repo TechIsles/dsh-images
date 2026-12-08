@@ -321,6 +321,85 @@ test('the viewer zooms with its buttons, the wheel and the keyboard, and pans wh
   }
 });
 
+test('the viewer keeps the prompt in a panel on the right that copies and folds away, and a right-click copies the picture', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const view = seen.slots.find((s) => s.options.name === 'tool.call.toolview').component;
+  const attachment = { attachmentId: 'sha256:r', mediaType: 'image/png', bytes: 10, width: 800, height: 600 };
+  const props = { phase: 'result', block: { kind: 'tool-result', callId: 'r1', call: { argsRaw: '{"prompt":"a long prompt"}' }, content: [{ type: 'image', attachment }], isError: false, meta: { ids: ['r1'], prompt: 'a long prompt', model: 'gpt-image-1' } } };
+  const stored = {};
+  globalThis.localStorage = { getItem: (k) => stored[k] ?? null, setItem: (k, v) => void (stored[k] = String(v)) };
+  const texts = [];
+  const pictures = [];
+  globalThis.ClipboardItem = class {
+    constructor(items) {
+      this.items = items;
+    }
+  };
+  Object.defineProperty(globalThis.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text) => void texts.push(text), write: async (items) => void pictures.push(await items[0].items['image/png']) },
+  });
+  globalThis.fetch = async (url) => ({ ok: true, blob: async () => ({ type: 'image/png', from: url }) });
+  const ev = { stopPropagation() {}, preventDefault() {}, clientX: 100, clientY: 120 };
+  try {
+    hooks.reset();
+    let tree = view(props);
+    findAll(tree, (n) => n.props['data-dsh-images-tile'] === 'r1').flatMap((t) => findAll(t, (n) => n.props.role === 'button'))[0].props.onClick();
+    const render = () => {
+      hooks.rewind();
+      tree = view(props);
+      return findAll(tree, (n) => n.props['data-dsh-images-lightbox'])[0];
+    };
+    let box = render();
+    // Open by default, with the prompt, a copy button and the meta line; nothing under the picture.
+    let panel = findAll(box, (n) => n.props['data-dsh-images-prompt-panel'])[0];
+    assert.ok(panel, 'the prompt panel is open');
+    assert.deepEqual(collect(findAll(panel, (n) => n.props['data-dsh-images-prompt'])[0]), ['a long prompt']);
+    assert.match(collect(panel).join(' '), /gpt-image-1/);
+    findAll(panel, (n) => n.props['data-dsh-images-copy-prompt'])[0].props.onClick(ev);
+    assert.deepEqual(texts, ['a long prompt']);
+    box = render();
+    assert.match(collect(findAll(box, (n) => n.props['data-dsh-images-copy-prompt'])[0]).join(' '), /Copied/);
+
+    // It folds away, and stays folded the next time.
+    findAll(box, (n) => n.props['aria-label'] === 'Hide the prompt (I)')[0].props.onClick(ev);
+    box = render();
+    assert.equal(findAll(box, (n) => n.props['data-dsh-images-prompt-panel']).length, 0);
+    assert.ok(findAll(box, (n) => n.props['data-dsh-images-show-prompt'])[0]);
+    assert.equal(stored['dsh-images:viewer-prompt'], 'closed');
+
+    // A right-click on the picture offers copy, download and the prompt; copying puts a PNG on the clipboard.
+    findAll(box, (n) => n.type === 'img')[0].props.onContextMenu(ev);
+    box = render();
+    const menu = findAll(tree, (n) => n.props['data-dsh-images-context-menu'])[0];
+    assert.deepEqual(collect(menu), ['Copy image', 'Download', 'Copy prompt']);
+    findAll(menu, (n) => n.props.role === 'menuitem')[0].props.onClick(ev);
+    await flush();
+    await flush();
+    assert.deepEqual(pictures, [{ type: 'image/png', from: '/__dsh_images/file/r1' }]);
+    box = render();
+    assert.ok(box, 'the viewer stays open');
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-images-context-menu']).length, 0);
+    assert.deepEqual(collect(findAll(tree, (n) => n.props['data-dsh-images-flash'])[0]), ['Image copied']);
+
+    // The tile takes a right-click too.
+    box.props.onClick();
+    hooks.rewind();
+    tree = view(props);
+    findAll(tree, (n) => n.props['data-dsh-images-tile'] === 'r1').flatMap((t) => findAll(t, (n) => n.props.role === 'button'))[0].props.onContextMenu(ev);
+    hooks.rewind();
+    tree = view(props);
+    assert.deepEqual(collect(findAll(tree, (n) => n.props['data-dsh-images-context-menu'])[0]), ['Download', 'Copy image', 'Copy prompt']);
+  } finally {
+    hooks.runCleanups();
+    delete globalThis.localStorage;
+    delete globalThis.ClipboardItem;
+    delete globalThis.navigator.clipboard;
+  }
+});
+
 test('a GIF from a model not known to support it says so under the picture', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();
@@ -414,11 +493,11 @@ test('the gallery panel lists the newest images first, enlarges one, and removes
   hooks.rewind();
   tree = panel({});
   const menu = findAll(tree, (n) => n.props['data-dsh-images-menu'])[0];
-  assert.deepEqual(collect(menu), ['Download', 'Copy prompt', 'Make one like this', 'Make a recipe template', 'Save as a recipe, as is', 'Download with its recipe', 'Remove from gallery']);
+  assert.deepEqual(collect(menu), ['Download', 'Copy image', 'Copy prompt', 'Make one like this', 'Make a recipe template', 'Save as a recipe, as is', 'Download with its recipe', 'Remove from gallery']);
   // A template is the model's to make; with no conversation to start, its message is copied.
   const copied = [];
   Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => void copied.push(text) } });
-  findAll(menu, (n) => n.props.role === 'menuitem')[3].props.onClick();
+  findAll(menu, (n) => n.props.role === 'menuitem')[4].props.onClick();
   await flush();
   delete globalThis.navigator.clipboard;
   assert.equal(copied.length, 1);

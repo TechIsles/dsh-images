@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'images';
     // This client half's version; test/updates.test.mjs keeps it equal to package.json.
-    const VERSION = '0.11.1';
+    const VERSION = '0.12.0';
     // The version and GitHub link beside the panel's title, from the shared update block once apply(ctx) has run.
     let About = null;
     const TOOL_NAME = 'generate_image';
@@ -157,6 +157,9 @@ window.__ModuleLoader__.load({
     const ZoomOutIcon = ({ size = 16 }) => svg(size, ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z', 'M20 20l-4-4', 'M8 11h6']);
     const ChevronIcon = ({ size = 20, dir = 1 }) => svg(size, [dir > 0 ? 'M9 5l7 7-7 7' : 'M15 5l-7 7 7 7']);
     const ChatIcon = ({ size = 16 }) => svg(size, ['M20 11.5a7.5 7.5 0 0 1-10.9 6.7L4 19.5l1.3-4.6A7.5 7.5 0 1 1 20 11.5z']);
+    const CopyIcon = ({ size = 16 }) => svg(size, ['M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1']);
+    const CheckIcon = ({ size = 16 }) => svg(size, ['M5 12.5l4.5 4.5L19 7.5']);
+    const TextPanelIcon = ({ size = 16 }) => svg(size, ['M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z', 'M14 4v16', 'M16.5 8.5h2', 'M16.5 12h2', 'M16.5 15.5h2']);
     function ImagesGlyph(props) {
       const size = Number(props?.size) > 0 ? Number(props.size) : 18;
       const ink = props?.active ? C.label : 'currentColor';
@@ -203,12 +206,13 @@ window.__ModuleLoader__.load({
 
     /**
      * The small menu a tile's corner button opens: download, copy the prompt, and
-     * (in the gallery) delete. Closes on a click outside or Escape.
+     * (in the gallery) delete. Closes on a click outside or Escape. Its hooks live in
+     * the tile, called on every render (see useTileMenu).
      */
-    function TileMenu({ t, actions, onClose }) {
+    function useTileMenu(open, onClose) {
       const ref = useRef(null);
       useEffect(() => {
-        if (typeof document === 'undefined') return undefined;
+        if (!open || typeof document === 'undefined') return undefined;
         const away = (e) => {
           if (ref.current && !ref.current.contains(e.target)) onClose();
         };
@@ -221,7 +225,10 @@ window.__ModuleLoader__.load({
           document.removeEventListener('mousedown', away, true);
           document.removeEventListener('keydown', key, true);
         };
-      }, []);
+      }, [open]);
+      return ref;
+    }
+    function TileMenu({ t, actions, onClose, menuRef: ref }) {
       return h(
         'div',
         {
@@ -282,6 +289,127 @@ window.__ModuleLoader__.load({
       );
     }
 
+    const portal = (node) => (ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined' ? ReactDOM.createPortal(node, document.body) : node);
+
+    /**
+     * The menu a right-click on a picture opens, at the pointer: `{open(e), close,
+     * node(items)}`. A clear layer under it takes the next click or right-click
+     * anywhere and only closes the menu, so that click neither closes the viewer
+     * nor opens a tile; Escape closes it too. `items` are `{id, run, danger?}`,
+     * labelled `t(id)`. Its hooks live in the owner, called on every render.
+     */
+    function useContextMenu(t) {
+      const [at, setAt] = useState(null);
+      const close = () => setAt(null);
+      useEffect(() => {
+        if (!at || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+        // On the window, in the capture phase: ahead of the viewer's own Escape.
+        const key = (e) => {
+          if (e.key !== 'Escape') return;
+          e.preventDefault();
+          e.stopPropagation();
+          close();
+        };
+        window.addEventListener('keydown', key, true);
+        return () => window.removeEventListener('keydown', key, true);
+      }, [at]);
+      const open = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setAt({ x: e.clientX, y: e.clientY });
+      };
+      const node = (items) => {
+        if (!at) return null;
+        const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1e4;
+        const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 1e4;
+        const width = 180;
+        const height = items.length * 32 + 10;
+        const left = Math.max(4, Math.min(at.x, vw - width - 4));
+        const top = at.y + height > vh - 4 ? Math.max(4, at.y - height) : at.y;
+        const dismiss = (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          close();
+        };
+        return portal(
+          h(
+            'div',
+            { 'data-dsh-images-context-layer': true, onClick: dismiss, onContextMenu: dismiss, onMouseDown: (e) => e.stopPropagation(), style: { position: 'fixed', inset: 0, zIndex: 2100 } },
+            h(
+              'div',
+              {
+                role: 'menu',
+                'data-dsh-images-context-menu': true,
+                onClick: (e) => e.stopPropagation(),
+                onContextMenu: (e) => e.preventDefault(),
+                style: { position: 'fixed', left, top, minWidth: width, boxSizing: 'border-box', padding: 4, borderRadius: 10, background: 'rgba(44,44,48,.98)', border: '1px solid rgba(255,255,255,.12)', boxShadow: '0 10px 32px rgba(0,0,0,.4)', color: '#fff', fontSize: SMALL },
+              },
+              items.map((a) =>
+                h(
+                  'button',
+                  {
+                    key: a.id,
+                    type: 'button',
+                    role: 'menuitem',
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      close();
+                      a.run();
+                    },
+                    onMouseEnter: (e) => {
+                      e.currentTarget.style.background = 'rgba(255,255,255,.12)';
+                    },
+                    onMouseLeave: (e) => {
+                      e.currentTarget.style.background = 'transparent';
+                    },
+                    style: { display: 'block', width: '100%', textAlign: 'left', font: 'inherit', fontSize: SMALL, padding: '5px 10px', border: 'none', borderRadius: 7, background: 'transparent', color: a.danger ? '#ff8a80' : '#fff', cursor: 'pointer', lineHeight: 1.7, whiteSpace: 'nowrap' },
+                  },
+                  t(a.id),
+                ),
+              ),
+            ),
+          ),
+        );
+      };
+      return { open, close, node };
+    }
+
+    /** Put a picture on the clipboard and say how it went through `notify(key)`. */
+    function copyPicture(item, notify) {
+      const src = item.src ?? item.url;
+      if (!src || typeof ClipboardItem === 'undefined' || !navigator?.clipboard?.write) return void notify('imageCopyFailed');
+      copyImage(src).then(
+        () => notify('imageCopied'),
+        () => notify('imageCopyFailed'),
+      );
+    }
+
+    /** A short notice at the bottom of the window, for what a menu did: `[show(key), node]`. */
+    function useFlash(t) {
+      const [flash, setFlash] = useState(null);
+      useEffect(() => {
+        if (!flash) return undefined;
+        const timer = setTimeout(() => setFlash(null), 2400);
+        return () => clearTimeout(timer);
+      }, [flash]);
+      const show = (key) => setFlash({ key, at: Date.now() });
+      const node = flash
+        ? portal(
+            h(
+              'div',
+              {
+                role: 'status',
+                'data-dsh-images-flash': true,
+                onClick: (e) => e.stopPropagation(),
+                style: { position: 'fixed', left: '50%', bottom: 28, transform: 'translateX(-50%)', zIndex: 2200, maxWidth: 'calc(100% - 48px)', padding: '8px 14px', borderRadius: 10, fontSize: SMALL, lineHeight: 1.5, background: 'rgba(44,44,48,.96)', border: '1px solid rgba(255,255,255,.12)', color: '#fff', boxShadow: '0 4px 16px rgba(0,0,0,.24)', pointerEvents: 'none' },
+              },
+              t(flash.key),
+            ),
+          )
+        : null;
+      return [show, node];
+    }
+
     /**
      * One image with its hover controls: a download button and a menu in the top-right
      * corner, the whole tile opening the lightbox. `item` carries `src`, `id`,
@@ -290,10 +418,14 @@ window.__ModuleLoader__.load({
     function Tile({ t, item, onOpen, onDelete, caption = null, radius = 12, maxHeight, extraActions = [] }) {
       const [hover, setHover] = useState(false);
       const [menu, setMenu] = useState(false);
+      const menuRef = useTileMenu(menu, () => setMenu(false));
+      const context = useContextMenu(t);
+      const [flash, flashNode] = useFlash(t);
       const ratio = item.width > 0 && item.height > 0 ? `${item.width} / ${item.height}` : undefined;
       const actions = [
         { id: 'download', run: () => download(item) },
-        ...(item.prompt ? [{ id: 'copyPrompt', run: () => copyText(item.prompt) }] : []),
+        { id: 'copyImage', run: () => copyPicture(item, flash) },
+        ...(item.prompt ? [{ id: 'copyPrompt', run: () => (copyText(item.prompt), flash('promptCopied')) }] : []),
         ...extraActions,
         ...(onDelete ? [{ id: 'delete', run: () => onDelete(item), danger: true }] : []),
       ];
@@ -325,6 +457,10 @@ window.__ModuleLoader__.load({
             tabIndex: 0,
             title: t('enlarge'),
             onClick: () => onOpen?.(item),
+            onContextMenu: (e) => {
+              setMenu(false);
+              context.open(e);
+            },
             onKeyDown: (e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
@@ -358,9 +494,11 @@ window.__ModuleLoader__.load({
             h(IconButton, { key: 'dl', title: t('download'), onClick: () => download(item) }, h(DownloadIcon)),
             h(IconButton, { key: 'more', title: t('more'), onClick: () => setMenu((v) => !v) }, h(DotsIcon)),
           ),
-          menu ? h(TileMenu, { t, actions, onClose: () => setMenu(false) }) : null,
+          menu ? h(TileMenu, { t, actions, menuRef, onClose: () => setMenu(false) }) : null,
         ),
         caption,
+        context.node(actions),
+        flashNode,
       );
     }
 
@@ -370,6 +508,8 @@ window.__ModuleLoader__.load({
     const ZOOM_MIN = 0.5;
     const ZOOM_MAX = 10;
     const ZOOM_STEP = 1.25;
+    /** Whether the viewer's prompt panel is open, kept between visits. */
+    const SIDE_KEY = 'dsh-images:viewer-prompt';
     const FIT = { s: 1, x: 0, y: 0 };
     const clampZoom = (s) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, s));
 
@@ -397,11 +537,39 @@ window.__ModuleLoader__.load({
       const [view, setView] = useState(FIT);
       // A notice belongs to the picture it was about; stepping on leaves it behind.
       const [notice, setNotice] = useState(null);
+      // The prompt sits in a panel on the right; whether it is open is remembered.
+      const [side, setSide] = useState(() => {
+        try {
+          const kept = globalThis.localStorage?.getItem(SIDE_KEY);
+          if (kept === 'open' || kept === 'closed') return kept === 'open';
+        } catch {
+          // No storage: the default.
+        }
+        return typeof window === 'undefined' || !(window.innerWidth < 900);
+      });
+      const toggleSide = () =>
+        setSide((open) => {
+          try {
+            globalThis.localStorage?.setItem(SIDE_KEY, open ? 'closed' : 'open');
+          } catch {
+            // Not remembered, then.
+          }
+          return !open;
+        });
+      const context = useContextMenu(t);
+      const [copied, setCopied] = useState(false);
+      const [flash, flashNode] = useFlash(t);
       const drag = useRef(null);
       // A new picture opens fitted.
       useEffect(() => {
         setView(FIT);
+        setCopied(false);
       }, [index]);
+      useEffect(() => {
+        if (!copied) return undefined;
+        const timer = setTimeout(() => setCopied(false), 1600);
+        return () => clearTimeout(timer);
+      }, [copied]);
 
       /** Zoom around a client point, or the image's centre without one. */
       const zoomAt = (factor, img, clientX, clientY) => {
@@ -447,6 +615,7 @@ window.__ModuleLoader__.load({
           else if (e.key === '+' || e.key === '=') setView((v) => zoomView(v, v.s * ZOOM_STEP));
           else if (e.key === '-' || e.key === '_') setView((v) => zoomView(v, v.s / ZOOM_STEP));
           else if (e.key === '0') setView(FIT);
+          else if ((e.key === 'i' || e.key === 'I') && !e.metaKey && !e.ctrlKey && !e.altKey) toggleSide();
           else return;
           e.preventDefault();
           e.stopPropagation();
@@ -536,6 +705,58 @@ window.__ModuleLoader__.load({
               t('openSession'),
             )
           : null;
+      const copyPromptNow = () => {
+        copyText(item.prompt ?? '');
+        setCopied(true);
+      };
+      const menuItems = [
+        { id: 'copyImage', run: () => copyPicture(item, flash) },
+        { id: 'download', run: () => download(item) },
+        ...(item.prompt ? [{ id: 'copyPrompt', run: () => (copyText(item.prompt), flash('promptCopied')) }] : []),
+      ];
+      const hasPrompt = typeof item.prompt === 'string' && item.prompt.trim() !== '';
+      const panelOpen = hasPrompt && side;
+      const pill = { display: 'inline-flex', alignItems: 'center', gap: 6, height: 28, padding: '0 10px', border: 'none', borderRadius: 8, cursor: 'pointer', color: '#fff', background: 'rgba(255,255,255,.1)', font: 'inherit', fontSize: 12.5, whiteSpace: 'nowrap' };
+      const promptPanel = panelOpen
+        ? h(
+            'aside',
+            {
+              'data-dsh-images-prompt-panel': true,
+              onClick: (e) => e.stopPropagation(),
+              style: { flex: 'none', width: 'min(380px, 40vw)', minWidth: 260, display: 'flex', flexDirection: 'column', background: 'rgba(22,22,24,.96)', borderLeft: '1px solid rgba(255,255,255,.1)', boxSizing: 'border-box' },
+            },
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '14px 14px 10px 18px' } },
+              h('span', { style: { flex: 1, fontSize: 13, fontWeight: 600, color: 'rgba(255,255,255,.9)' } }, t('prompt')),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  'data-dsh-images-copy-prompt': true,
+                  title: t('copyPrompt'),
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    copyPromptNow();
+                  },
+                  style: pill,
+                },
+                copied ? h(CheckIcon, { size: 15 }) : h(CopyIcon, { size: 15 }),
+                t(copied ? 'copiedShort' : 'copy'),
+              ),
+              h(IconButton, { key: 'hide', title: t('hidePromptPanel'), dark: true, onClick: toggleSide }, h(CloseIcon, { size: 16 })),
+            ),
+            h(
+              'div',
+              {
+                'data-dsh-images-prompt': true,
+                style: { flex: 1, minHeight: 0, overflowY: 'auto', padding: '2px 18px 18px', fontSize: SMALL, lineHeight: 1.7, color: 'rgba(255,255,255,.86)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text', cursor: 'text' },
+              },
+              item.prompt,
+            ),
+            meta ? h('div', { style: { padding: '10px 18px 14px', borderTop: '1px solid rgba(255,255,255,.08)', fontSize: 12, lineHeight: 1.6, color: 'rgba(255,255,255,.5)' } }, meta) : null,
+          )
+        : null;
       const node = h(
         'div',
         {
@@ -544,19 +765,39 @@ window.__ModuleLoader__.load({
           'aria-label': t('viewer'),
           'data-dsh-images-lightbox': true,
           onClick: onClose,
-          style: { position: 'fixed', inset: 0, zIndex: 2000, background: 'rgba(0,0,0,.86)', display: 'flex', flexDirection: 'column', color: '#fff' },
+          style: { position: 'fixed', inset: 0, zIndex: 2000, background: 'rgba(0,0,0,.86)', display: 'flex', flexDirection: 'row', color: '#fff' },
         },
         h(
           'div',
-          { style: { position: 'absolute', top: 14, right: 14, display: 'flex', alignItems: 'center', gap: 8, zIndex: 2 } },
-          zoomBar,
-          openSession,
-          h(IconButton, { key: 'dl', title: t('download'), dark: true, onClick: () => download(item) }, h(DownloadIcon, { size: 18 })),
-          h(IconButton, { key: 'x', title: t('close'), dark: true, onClick: onClose }, h(CloseIcon, { size: 18 })),
-        ),
-        index > 0 ? nav(-1) : null,
-        index < items.length - 1 ? nav(1) : null,
-        h(
+          { style: { position: 'relative', flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' } },
+          h(
+            'div',
+            { style: { position: 'absolute', top: 14, right: 14, display: 'flex', alignItems: 'center', gap: 8, zIndex: 2 } },
+            zoomBar,
+            openSession,
+            hasPrompt && !panelOpen
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    title: t('showPromptPanel'),
+                    'data-dsh-images-show-prompt': true,
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      toggleSide();
+                    },
+                    style: { ...pill, height: 32, padding: '0 12px 0 10px', borderRadius: 10, background: 'rgba(0,0,0,.55)', backdropFilter: 'blur(6px)' },
+                  },
+                  h(TextPanelIcon),
+                  t('prompt'),
+                )
+              : null,
+            h(IconButton, { key: 'dl', title: t('download'), dark: true, onClick: () => download(item) }, h(DownloadIcon, { size: 18 })),
+            h(IconButton, { key: 'x', title: t('close'), dark: true, onClick: onClose }, h(CloseIcon, { size: 18 })),
+          ),
+          index > 0 ? nav(-1) : null,
+          index < items.length - 1 ? nav(1) : null,
+          h(
           'div',
           {
             ref: stage.current.ref,
@@ -568,6 +809,7 @@ window.__ModuleLoader__.load({
             alt: item.prompt ?? '',
             draggable: false,
             onClick: (e) => e.stopPropagation(),
+            onContextMenu: context.open,
             // Double-click toggles between fitted and 2× at the point clicked.
             onDoubleClick: (e) => {
               e.stopPropagation();
@@ -608,12 +850,15 @@ window.__ModuleLoader__.load({
             },
           }),
         ),
-        h(
-          'div',
-          { onClick: (e) => e.stopPropagation(), style: { position: 'relative', zIndex: 1, padding: '0 72px 22px', textAlign: 'center', fontSize: SMALL, lineHeight: 1.5 } },
-          item.prompt ? h('div', { style: { maxWidth: 820, margin: '0 auto', color: 'rgba(255,255,255,.92)', userSelect: 'text' } }, item.prompt) : null,
-          meta ? h('div', { style: { marginTop: 4, color: 'rgba(255,255,255,.55)' } }, `${meta}${items.length > 1 ? ` · ${index + 1} / ${items.length}` : ''}`) : null,
+          h(
+            'div',
+            { onClick: (e) => e.stopPropagation(), style: { position: 'relative', zIndex: 1, padding: '0 72px 18px', textAlign: 'center', fontSize: SMALL, lineHeight: 1.5, color: 'rgba(255,255,255,.55)' } },
+            [panelOpen ? null : meta, items.length > 1 ? `${index + 1} / ${items.length}` : null].filter(Boolean).join(' · ') || null,
+          ),
         ),
+        promptPanel,
+        context.node(menuItems),
+        flashNode,
         notice && notice.at === index
           ? h(PanelToast, {
               text: t(notice.key),
@@ -3169,6 +3414,15 @@ window.__ModuleLoader__.load({
         download: 'Download',
         more: 'More',
         copyPrompt: 'Copy prompt',
+        copyImage: 'Copy image',
+        imageCopied: 'Image copied',
+        imageCopyFailed: 'Could not copy the image here; download it instead.',
+        promptCopied: 'Prompt copied',
+        prompt: 'Prompt',
+        copy: 'Copy',
+        copiedShort: 'Copied',
+        showPromptPanel: 'Show the prompt (I)',
+        hidePromptPanel: 'Hide the prompt (I)',
         delete: 'Remove from gallery',
         close: 'Close',
         next: 'Next',
@@ -3415,6 +3669,15 @@ window.__ModuleLoader__.load({
         download: '下载',
         more: '更多',
         copyPrompt: '复制提示词',
+        copyImage: '复制图片',
+        imageCopied: '图片已复制',
+        imageCopyFailed: '这里复制不了图片，可以先下载下来。',
+        promptCopied: '提示词已复制',
+        prompt: '提示词',
+        copy: '复制',
+        copiedShort: '已复制',
+        showPromptPanel: '显示提示词（I）',
+        hidePromptPanel: '收起提示词（I）',
         delete: '从图库移除',
         close: '关闭',
         next: '下一张',

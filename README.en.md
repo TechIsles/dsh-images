@@ -67,8 +67,8 @@ provider draws, a shimmering placeholder sits in the turn's process fold with th
 When the picture arrives it is shown as a row of the conversation, above the model's reply, so it
 stays visible after the fold closes. Several images (`n` up to 4) sit side by side.
 
-Hover an image for its controls: **download** and a **⋯ menu** (download, copy the prompt). Click
-it to enlarge. In the viewer, the mouse wheel (or a trackpad pinch) zooms around the pointer, from 50% to 1000%; the `−` / `+` buttons in the top bar zoom in steps, and clicking the percentage between them fits the picture back to the screen. Drag a zoomed picture to pan, double-click to toggle 2×. Keys: `+` `-` zoom, `0` fits, `←` `→` step between the images of that call, `Esc` closes.
+Hover an image for its controls: **download** and a **⋯ menu** (download, copy the image, copy the prompt); a right-click on the image offers the same. Click
+it to enlarge. In the viewer, the mouse wheel (or a trackpad pinch) zooms around the pointer, from 50% to 1000%; the `−` / `+` buttons in the top bar zoom in steps, and clicking the percentage between them fits the picture back to the screen. Drag a zoomed picture to pan, double-click to toggle 2×. The prompt sits in a panel on the right with a **Copy** button; fold it away and it stays folded. A right-click on the picture copies it to the clipboard, downloads it or copies the prompt. Keys: `+` `-` zoom, `0` fits, `I` shows or hides the prompt, `←` `→` step between the images of that call, `Esc` closes.
 
 Under the picture a line says which model drew it, its pixel size and what it cost
 (`gpt-image-1.5 · 1024×1024 · ≈ $0.017`). The model also receives the picture (on a model that
