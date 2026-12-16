@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { afterEach } from 'node:test';
 
-import { TOOL_NAME, apply, renderResult, settingsOf } from '../index.js';
+import { TOOL_NAME, apply, renderResult, settingsOf, usedModels } from '../index.js';
 import { PNG_KEYWORD, decodeRecipe, encodeRecipe, pngText, recipeInPng } from '../lib/recipes.mjs';
 import { LITELLM_SAMPLE, PNG_2x3, sheetPng } from './fixtures.mjs';
 
@@ -422,7 +422,7 @@ test('the gallery routes list, serve, and delete images', async () => {
   await h.run({ prompt: 'first' });
   await h.run({ prompt: 'second' });
   const state = await h.request('/__dsh_images/state');
-  assert.deepEqual(state, { enabled: true, model: 'gpt-image-1', provider: '', total: 2, totals: { USD: 0.334 } });
+  assert.deepEqual(state, { enabled: true, model: 'gpt-image-1', defaultModel: 'gpt-image-1', provider: '', used: ['gpt-image-1'], total: 2, totals: { USD: 0.334 } });
   assert.deepEqual((await h.request('/__dsh_images/list?limit=1')).items[0].cost, { amount: 0.167, currency: 'USD', source: 'list' });
 
   const list = await h.request('/__dsh_images/list?limit=1');
@@ -536,6 +536,30 @@ test('the settings panel reads and writes the values in force, and the key never
   h.unload();
   const again = harness({ home: h.home, config: { model: 'gpt-image-1' } });
   assert.equal((await again.request('/__dsh_images/settings')).values.baseURL, 'https://api.openai.com');
+});
+
+test('the composer switches the image model through the settings route, and the state lists what drew here', async () => {
+  const h = harness({ config: { model: 'gpt-image-1' } });
+  await h.run({ prompt: 'first' });
+  // The composer sends the model alone; everything else stays as it was.
+  const s = await h.request('/__dsh_images/settings', { method: 'POST', body: { model: 'oneapi/qwen-image-3.0-pro' } });
+  assert.equal(s.ok, true);
+  assert.equal(s.values.model, 'oneapi/qwen-image-3.0-pro');
+  assert.equal(s.values.size, '1024x1024');
+  await h.run({ prompt: 'second' });
+  const call = h.calls.filter((c) => c.url.includes('/images/generations')).at(-1);
+  assert.equal(JSON.parse(call.init.body).model, 'oneapi/qwen-image-3.0-pro');
+
+  const state = await h.request('/__dsh_images/state');
+  assert.equal(state.model, 'oneapi/qwen-image-3.0-pro');
+  assert.equal(state.defaultModel, 'gpt-image-1');
+  assert.deepEqual(state.used, ['oneapi/qwen-image-3.0-pro', 'gpt-image-1']);
+});
+
+test('usedModels keeps each model once, most recent first, up to the limit', () => {
+  const items = [{ model: 'b' }, { model: 'a' }, { model: 'b' }, { model: '' }, {}, { model: ' c ' }, { model: 'd' }];
+  assert.deepEqual(usedModels(items), ['b', 'a', 'c', 'd']);
+  assert.deepEqual(usedModels(items, 2), ['b', 'a']);
 });
 
 test('without a credentials service the key goes to a private file', async () => {

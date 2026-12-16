@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'images';
     // This client half's version; test/updates.test.mjs keeps it equal to package.json.
-    const VERSION = '0.12.0';
+    const VERSION = '0.13.0';
     // The version and GitHub link beside the panel's title, from the shared update block once apply(ctx) has run.
     let About = null;
     const TOOL_NAME = 'generate_image';
@@ -1082,7 +1082,22 @@ window.__ModuleLoader__.load({
       const [failed, setFailed] = useState(false);
       const [loadingMore, setLoadingMore] = useState(false);
       const [totals, setTotals] = useState({});
-      const [settingsOpen, setSettingsOpen] = useState(false);
+      // Open with the drawer when the composer's model menu asked for it.
+      const [settingsOpen, setSettingsOpen] = useState(() => {
+        const asked = settingsAsk.pending;
+        settingsAsk.pending = false;
+        return asked;
+      });
+      useEffect(() => {
+        const fn = () => {
+          settingsAsk.pending = false;
+          setSettingsOpen(true);
+        };
+        settingsAsk.listeners.add(fn);
+        return () => {
+          settingsAsk.listeners.delete(fn);
+        };
+      }, []);
       // A notice: a string, or {text, action} for one with a button.
       const [toast, setToast] = useState('');
       const [tab, setTabState] = useState(() => {
@@ -1414,6 +1429,9 @@ window.__ModuleLoader__.load({
               onSaved: (body) => {
                 setSettingsOpen(false);
                 setToast(t('saved'));
+                // Every composer's image model follows.
+                if (typeof body?.values?.model === 'string') seatSet({ model: body.values.model });
+                void seatLoad();
                 if (body?.stats?.totals) setTotals(body.stats.totals);
               },
             })
@@ -2156,6 +2174,375 @@ window.__ModuleLoader__.load({
         ),
       );
       return ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined' ? ReactDOM.createPortal(node, document.body) : node;
+    }
+
+    // --- the image model in the composer ------------------------------------------------
+    //
+    // Beside the conversation model's own picker, every composer shows the image model
+    // generate_image draws with, and switches it. It is the same setting as the drawer's
+    // Model field: a switch made in one conversation is what every other one shows next.
+
+    /** How long the provider's model listing is reused before the menu asks again. */
+    const LISTING_TTL_MS = 10 * 60_000;
+    /** Rows the menu lists at most; typing narrows the rest. */
+    const SEAT_LIMIT = 80;
+
+    /** The image model every composer shows: one copy for the page, loaded from the Host. */
+    const modelSeat = {
+      state: { loaded: false, enabled: true, model: '', defaultModel: '', used: [] },
+      // The provider's models: {at, models} once listed, {at, error} when it failed.
+      listing: null,
+      listingBusy: false,
+      loading: null,
+      listeners: new Set(),
+    };
+    function seatSet(patch) {
+      modelSeat.state = { ...modelSeat.state, ...patch };
+      for (const fn of [...modelSeat.listeners]) fn();
+    }
+    function seatLoad() {
+      if (modelSeat.loading) return modelSeat.loading;
+      modelSeat.loading = getJson(STATE_ROUTE)
+        .then((body) => {
+          if (!body) return;
+          seatSet({
+            loaded: true,
+            enabled: body.enabled !== false,
+            model: typeof body.model === 'string' ? body.model : '',
+            defaultModel: typeof body.defaultModel === 'string' ? body.defaultModel : '',
+            used: Array.isArray(body.used) ? body.used.filter((id) => typeof id === 'string' && id !== '') : [],
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          modelSeat.loading = null;
+        });
+      return modelSeat.loading;
+    }
+    /** Ask the provider for its models when the last answer is missing or old. */
+    function seatList(force = false) {
+      const last = modelSeat.listing;
+      if (modelSeat.listingBusy || (!force && last && Date.now() - last.at < LISTING_TTL_MS)) return;
+      modelSeat.listingBusy = true;
+      seatSet({});
+      postJson(MODELS_ROUTE, {})
+        .then((body) => {
+          modelSeat.listing = body?.ok === true && Array.isArray(body.models) ? { at: Date.now(), models: body.models } : { at: Date.now(), error: body?.reason || 'error' };
+        })
+        .catch(() => {
+          modelSeat.listing = { at: Date.now(), error: 'network' };
+        })
+        .finally(() => {
+          modelSeat.listingBusy = false;
+          seatSet({});
+        });
+    }
+    /** Switch the image model for every conversation; false when the Host refused. */
+    function seatPick(id) {
+      const before = modelSeat.state.model;
+      seatSet({ model: id });
+      return postJson(SETTINGS_ROUTE, { model: id })
+        .then((res) => {
+          if (!res?.ok) throw new Error('refused');
+          seatSet({ model: typeof res.values?.model === 'string' ? res.values.model : id });
+          return true;
+        })
+        .catch(() => {
+          if (modelSeat.state.model === id) seatSet({ model: before });
+          return false;
+        });
+    }
+    function useModelSeat() {
+      const [, setTick] = useState(0);
+      useEffect(() => {
+        const fn = () => setTick((n) => n + 1);
+        modelSeat.listeners.add(fn);
+        return () => {
+          modelSeat.listeners.delete(fn);
+        };
+      }, []);
+      return modelSeat.state;
+    }
+
+    /** A request from the composer to open the panel with its settings drawer. */
+    const settingsAsk = { pending: false, listeners: new Set() };
+    function askSettings() {
+      settingsAsk.pending = true;
+      for (const fn of [...settingsAsk.listeners]) fn();
+    }
+
+    /**
+     * What the menu lists for `query`: the models used here first (the one in force,
+     * then by how recently they drew), then the provider's image models. Rows are
+     * `{id, hits, group}`; `typed` is the query as an id when nothing has it exactly.
+     */
+    function seatRows(state, listing, query) {
+      const q = String(query ?? '').trim();
+      const used = [...new Set([state.model, ...state.used, state.defaultModel])].filter((id) => typeof id === 'string' && id !== '');
+      const seen = new Set(used);
+      const listed = (listing?.models ?? []).filter((m) => m.isImage && !seen.has(m.id)).map((m) => m.id);
+      const pick = (ids, group) => {
+        const rows = [];
+        for (const id of ids) {
+          const m = fuzzyMatch(q, id);
+          if (m) rows.push({ id, hits: m.hits, score: m.score, group });
+        }
+        if (q !== '') rows.sort((a, b) => b.score - a.score);
+        return rows;
+      };
+      const rows = [...pick(used, 'used'), ...pick(listed, 'provider')];
+      const exact = q !== '' && (used.includes(q) || listed.includes(q));
+      // A model id has no spaces: a query with them only searches.
+      const typed = q !== '' && !exact && !/\s/.test(q) ? q : '';
+      return { rows: rows.slice(0, SEAT_LIMIT), more: Math.max(0, rows.length - SEAT_LIMIT), typed };
+    }
+
+    function ImageModelSeat(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackT;
+      const state = useModelSeat();
+      const [open, setOpen] = useState(false);
+      const [query, setQuery] = useState('');
+      const [active, setActive] = useState(0);
+      const [hover, setHover] = useState(false);
+      const [place, setPlace] = useState(null);
+      const [failed, setFailed] = useState(false);
+      const triggerRef = useRef(null);
+      const menuRef = useRef(null);
+      const searchRef = useRef(null);
+      const mobile = typeof props.useMobile === 'function' ? props.useMobile() === true : false;
+
+      useEffect(() => {
+        void seatLoad();
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+        // Another window or the /images command may have changed it meanwhile.
+        const again = () => void seatLoad();
+        window.addEventListener('focus', again);
+        return () => window.removeEventListener('focus', again);
+      }, []);
+
+      const close = (refocus = false) => {
+        setOpen(false);
+        setQuery('');
+        if (refocus) triggerRef.current?.focus?.();
+      };
+
+      useEffect(() => {
+        if (!open || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+        // A press anywhere else closes it, and the press still lands where it was aimed.
+        const outside = (e) => {
+          const target = e.target;
+          if (menuRef.current?.contains?.(target) || triggerRef.current?.contains?.(target)) return;
+          close();
+        };
+        const resize = () => close();
+        document.addEventListener('mousedown', outside, true);
+        window.addEventListener?.('resize', resize);
+        if (!mobile) searchRef.current?.focus?.();
+        return () => {
+          document.removeEventListener('mousedown', outside, true);
+          window.removeEventListener?.('resize', resize);
+        };
+      }, [open]);
+
+      useEffect(() => {
+        if (!open) return;
+        menuRef.current?.querySelector?.(`[data-index="${active}"]`)?.scrollIntoView?.({ block: 'nearest' });
+      }, [open, active]);
+
+      if (!state.loaded || !state.enabled) return null;
+
+      const show = () => {
+        const rect = triggerRef.current?.getBoundingClientRect?.();
+        const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
+        // Above the trigger, right edges aligned, like the conversation model's menu.
+        setPlace(rect ? { right: Math.max(12, vw - rect.right), bottom: vh - rect.top + 8, maxHeight: Math.max(160, Math.min(380, rect.top - 20)) } : { right: 12, bottom: 96, maxHeight: 380 });
+        setOpen(true);
+        setQuery('');
+        setActive(0);
+        setFailed(false);
+        void seatLoad();
+        seatList();
+      };
+
+      const { rows, more, typed } = seatRows(state, modelSeat.listing, query);
+      // Arrow keys walk the models, then "use what I typed", then the settings row.
+      const choices = [...rows.map((r) => ({ kind: 'model', id: r.id })), ...(typed ? [{ kind: 'model', id: typed }] : []), { kind: 'settings' }];
+      const choose = (choice) => {
+        if (!choice) return;
+        if (choice.kind === 'settings') {
+          close();
+          askSettings();
+          if (typeof props.openPanel === 'function') props.openPanel();
+          return;
+        }
+        if (choice.id !== state.model)
+          void seatPick(choice.id).then((ok) => {
+            if (!ok) setFailed(true);
+          });
+        close(true);
+      };
+      const onKeyDown = (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setActive((a) => Math.min(choices.length - 1, a + 1));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setActive((a) => Math.max(0, a - 1));
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          // A search that found nothing does not fall through to the settings row.
+          if (query.trim() !== '' && choices.length === 1) return;
+          choose(choices[Math.min(active, choices.length - 1)]);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation?.();
+          close(true);
+        } else if (e.key === 'Tab') close();
+      };
+
+      const label = state.model || t('seatNone');
+      const title = failed ? t('seatFailed') : state.model ? t('seatTitle', { model: state.model }) : t('seatNoneTitle');
+      const trigger = h(
+        'button',
+        {
+          ref: triggerRef,
+          type: 'button',
+          'data-dsh-images-model-seat': state.model,
+          'aria-haspopup': 'listbox',
+          'aria-expanded': open,
+          'aria-label': title,
+          title,
+          onClick: () => (open ? close() : show()),
+          onKeyDown: (e) => {
+            if (!open && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+              e.preventDefault();
+              show();
+            }
+          },
+          onMouseEnter: () => setHover(true),
+          onMouseLeave: () => setHover(false),
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            minWidth: 0,
+            maxWidth: 260,
+            height: 28,
+            padding: '0 4px 0 8px',
+            border: 'none',
+            borderRadius: 'var(--dsw-radius-sm, 6px)',
+            outline: 'none',
+            background: hover || open ? C.hover : 'transparent',
+            color: failed ? C.error : 'var(--dsw-alias-label-secondary)',
+            font: 'inherit',
+            fontSize: 13,
+            lineHeight: '20px',
+            fontWeight: 400,
+            cursor: 'pointer',
+          },
+        },
+        h('span', { style: { flex: 'none', display: 'inline-flex' } }, h(ImagesGlyph, { size: 15 })),
+        // The composer hides the text when its controls cannot share one line, as it does the model's.
+        h('span', { style: { display: 'var(--dsh-composer-model-text-display, block)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: state.model ? undefined : C.faint } }, label),
+        h('svg', { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': true, style: { flex: 'none', color: 'var(--dsw-alias-label-caption, currentColor)', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 120ms ease' } }, h('path', { d: 'M2.5 4.5 6 8l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })),
+      );
+
+      const wrap = (menu) => h('div', { 'data-dsh-images-seat': true, style: { position: 'relative', display: 'flex', minWidth: 0 } }, trigger, menu);
+      if (!open || !place) return wrap(null);
+
+      const listing = modelSeat.listing;
+      const heading = (text) => h('div', { style: { padding: '6px 8px 3px', fontSize: 11, color: C.faint, fontWeight: 500 } }, text);
+      const note = (text, attrs = {}) => h('div', { ...attrs, style: { padding: '4px 8px 6px', fontSize: 11.5, lineHeight: 1.5, color: C.faint } }, text);
+      const row = (choice, i, content, extra = {}) =>
+        h(
+          'div',
+          {
+            key: choice.kind === 'model' ? `m:${choice.id}:${extra.group ?? ''}` : choice.kind,
+            role: 'option',
+            'aria-selected': choice.kind === 'model' && choice.id === state.model,
+            'data-index': i,
+            ...(choice.kind === 'model' ? { 'data-dsh-images-seat-option': choice.id } : { 'data-dsh-images-seat-settings': true }),
+            onMouseDown: (e) => e.preventDefault(),
+            onClick: () => choose(choice),
+            onMouseEnter: () => setActive(i),
+            style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 30, padding: '5px 8px', borderRadius: 'var(--dsw-radius-md, 8px)', fontSize: 13, color: C.primary, cursor: 'pointer', background: i === active ? C.hover : 'transparent' },
+          },
+          content,
+        );
+      const check = (on) => h('span', { style: { flex: 'none', width: 14, display: 'inline-flex', color: C.primary, visibility: on ? 'visible' : 'hidden' } }, h(CheckIcon, { size: 14 }));
+
+      const children = [];
+      let index = 0;
+      let lastGroup = null;
+      for (const r of rows) {
+        if (r.group !== lastGroup) {
+          lastGroup = r.group;
+          children.push(h('div', { key: `g:${r.group}` }, heading(r.group === 'used' ? t('groupUsed') : t('groupProvider'))));
+        }
+        const i = index++;
+        children.push(row({ kind: 'model', id: r.id }, i, [check(r.id === state.model), h('span', { key: 'id', style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, highlighted(r.id, r.hits))], { group: r.group }));
+      }
+      if (more > 0) children.push(h('div', { key: 'more' }, note(t('comboMore', { n: more }))));
+      if (modelSeat.listingBusy && !listing?.models) children.push(h('div', { key: 'busy' }, note(t('seatListing'))));
+      else if (listing?.error) children.push(h('div', { key: 'err' }, note(t('seatListFailed'), { title: listing.error, 'data-dsh-images-seat-list-failed': true })));
+      if (typed) {
+        const i = index++;
+        children.push(row({ kind: 'model', id: typed }, i, [check(false), h('span', { key: 'id', style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, t('seatUse', { id: typed }))], { group: 'typed' }));
+      } else if (rows.length === 0 && query.trim() === '' && !modelSeat.listingBusy) children.push(h('div', { key: 'empty' }, note(t('seatEmpty'))));
+      const settingsIndex = index;
+
+      const menu = portal(
+        h(
+          'div',
+          {
+            ref: menuRef,
+            'data-dsh-images-seat-menu': true,
+            onKeyDown,
+            style: {
+              position: 'fixed',
+              right: place.right,
+              bottom: place.bottom,
+              zIndex: 1100,
+              boxSizing: 'border-box',
+              width: 'min(320px, calc(100vw - 24px))',
+              maxHeight: place.maxHeight,
+              display: 'flex',
+              flexDirection: 'column',
+              padding: 4,
+              borderRadius: 'var(--dsw-radius-lg, 12px)',
+              background: C.base,
+              border: `1px solid ${C.border1}`,
+              boxShadow: 'var(--dsw-elevation-prominent, 0 10px 32px rgba(0,0,0,.22))',
+              color: C.primary,
+              fontSize: 13,
+            },
+          },
+          h('input', {
+            ref: searchRef,
+            type: 'text',
+            role: 'combobox',
+            'aria-expanded': true,
+            'aria-controls': 'dsh-images-seat-list',
+            'aria-label': t('seatSearch'),
+            'data-dsh-images-seat-search': true,
+            value: query,
+            placeholder: t('seatSearch'),
+            spellCheck: false,
+            autoComplete: 'off',
+            onChange: (e) => {
+              setQuery(e.target.value);
+              setActive(0);
+            },
+            style: { flex: 'none', margin: '2px 0 3px', padding: '5px 8px', border: 'none', outline: 'none', background: 'transparent', color: C.primary, font: 'inherit', fontSize: mobile ? 16 : 12.5 },
+          }),
+          h('div', { style: { flex: 'none', height: 1, margin: '0 4px 2px', background: C.border1 } }),
+          h('div', { id: 'dsh-images-seat-list', role: 'listbox', 'aria-label': t('seatLabel'), style: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto' } }, children),
+          h('div', { style: { flex: 'none', height: 1, margin: '2px 4px', background: C.border1 } }),
+          row({ kind: 'settings' }, settingsIndex, [h('span', { key: 'g', style: { flex: 'none', width: 14, display: 'inline-flex', color: C.muted } }, h(GearIcon, { size: 14 })), h('span', { key: 'l', style: { flex: 1 } }, t('seatSettings'))]),
+        ),
+      );
+      return wrap(menu);
     }
 
     // --- recipes ---------------------------------------------------------------------
@@ -3291,6 +3678,17 @@ window.__ModuleLoader__.load({
         comboMore: '{n} more; keep typing to narrow it down.',
         groupUsed: 'Used before',
         groupProvider: 'From the provider',
+        seatLabel: 'Image model',
+        seatTitle: 'Image model: {model}. Pictures in every conversation use it.',
+        seatNone: 'Image model',
+        seatNoneTitle: 'No image model yet: pick one for generate_image.',
+        seatFailed: 'Could not switch the image model. Try again, or open the Images settings.',
+        seatSearch: 'Search, or type a model id',
+        seatUse: 'Use “{id}”',
+        seatListing: 'Asking the provider for its models…',
+        seatListFailed: 'Could not list the provider’s models.',
+        seatEmpty: 'Type a model id, or test the connection in the Images settings.',
+        seatSettings: 'Image settings…',
         groupCatalog: 'In the {catalog} price list',
         tagImage: 'image',
         size: 'Default size',
@@ -3546,6 +3944,17 @@ window.__ModuleLoader__.load({
         comboMore: '还有 {n} 个，继续输入以缩小范围。',
         groupUsed: '用过的',
         groupProvider: '供应商列出的',
+        seatLabel: '图片模型',
+        seatTitle: '图片模型：{model}。所有对话里画图都用它。',
+        seatNone: '图片模型',
+        seatNoneTitle: '还没选图片模型：选一个给 generate_image 用。',
+        seatFailed: '没能切换图片模型，再试一次，或打开图片设置。',
+        seatSearch: '搜索，或直接输入模型 id',
+        seatUse: '使用“{id}”',
+        seatListing: '正在向供应商读取模型列表…',
+        seatListFailed: '没能读到供应商的模型列表。',
+        seatEmpty: '直接输入模型 id，或在图片设置里测试连接。',
+        seatSettings: '图片设置…',
         groupCatalog: '{catalog} 价目表收录的',
         tagImage: '生图',
         size: '默认尺寸',
@@ -4740,6 +5149,10 @@ window.__ModuleLoader__.load({
           },
         };
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, updates.opens(withT(ImagesPanel, { sessions, drafts }))));
+        // The image model beside the conversation model's picker, in every composer.
+        ctx.slots.inject('conversation.input.right', () =>
+          ctx.slots.register({ name: 'conversation.input.right', id: 'images-model', order: 100, label: () => tr('seatLabel') }, withT(ImageModelSeat, { openPanel: () => openPanel(ctx) })),
+        );
         // A bare `/images` opens the panel.
         if (typeof ctx.inject === 'function') {
           ctx.inject(['commandUi'], (scope) => {

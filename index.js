@@ -263,6 +263,22 @@ export async function targetOf(ctx, settings, exec, keys) {
   return { provider: provider || (settings.baseURL ? 'custom' : ''), model: settings.model, baseURL, apiKey, keySource, headers };
 }
 
+/**
+ * The models that drew the gallery's pictures, most recent first, each once.
+ * @param {Array<{model?: string}>} items - newest first, as the store lists them.
+ * @param {number} [limit]
+ */
+export function usedModels(items, limit = 12) {
+  const out = [];
+  for (const it of items) {
+    const id = typeof it?.model === 'string' ? it.model.trim() : '';
+    if (id === '' || out.includes(id)) continue;
+    out.push(id);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 /** The last four characters of a key, for the panel to show which one is in use. */
 export function hintOf(key) {
   const k = String(key ?? '');
@@ -981,13 +997,20 @@ export function apply(ctx, config) {
         kind: 'exact',
         path: STATE_ROUTE,
         handler: (_req, res) =>
-          serveJson(res, () => ({
-            enabled: runtime.enabled,
-            model: runtime.settings.model,
-            provider: runtime.settings.provider,
-            total: store.size(),
-            totals: totalsOf(store.list({ limit: 100_000 }).items),
-          })),
+          serveJson(res, () => {
+            const items = store.list({ limit: 100_000 }).items;
+            return {
+              enabled: runtime.enabled,
+              model: runtime.settings.model,
+              // The profile patch's model, which an emptied Model field falls back to.
+              defaultModel: base.model,
+              provider: runtime.settings.provider,
+              // For the composer's model menu: what drew here, most recent first.
+              used: usedModels(items),
+              total: store.size(),
+              totals: totalsOf(items),
+            };
+          }),
       }),
     );
     scope.effect(() =>

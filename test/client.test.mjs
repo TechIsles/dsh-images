@@ -163,8 +163,10 @@ test('the client registers the tool view, the panel icon, the panel and /images'
     ['conversation.chat.node', 'images-result'],
     ['sidebar.panellist', 'images'],
     ['main', 'images'],
+    ['conversation.input.right', 'images-model'],
   ]);
   assert.equal(seen.slots[2].options.label(), 'Images');
+  assert.equal(seen.slots[4].options.label(), 'Image model');
   assert.equal(seen.locale.ns, 'images');
   assert.deepEqual(Object.keys(seen.locale.dict.zh).sort(), Object.keys(seen.locale.dict.en).sort());
   assert.deepEqual(seen.injected, ['remote', 'remote.pluginManager', 'remoteAccess', 'commandUi']);
@@ -939,6 +941,170 @@ test('the settings drawer shows what is in force, tests the connection, and save
   const after = collect(tree).join(' ');
   assert.match(after, /Settings saved/);
   assert.doesNotMatch(after, /sk-new-key/);
+  hooks.runCleanups();
+});
+
+test('the composer shows the image model beside the conversation model\'s and switches it', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const seat = seen.slots.find((s) => s.options.name === 'conversation.input.right').component;
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const posts = [];
+  let state = { enabled: true, model: 'oneapi/qwen-image-3.0-pro', defaultModel: 'gpt-image-1', used: ['oneapi/qwen-image-3.0-pro', 'sub2api/gpt-image-2.6'], total: 2, totals: {} };
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (init?.method === 'POST') {
+      const body = JSON.parse(init.body);
+      posts.push({ path, body });
+      if (path === '/__dsh_images/models') return { ok: true, json: async () => ({ ok: true, models: [{ id: 'qwen-image-3.0-pro', isImage: true }, { id: 'sub2api/gpt-image-2.6', isImage: true }, { id: 'gpt-4o', isImage: false }] }) };
+      if (path === '/__dsh_images/settings') {
+        state = { ...state, model: body.model };
+        return { ok: true, json: async () => ({ ok: true, values: { model: body.model } }) };
+      }
+    }
+    if (path === '/__dsh_images/state') return { ok: true, json: async () => state };
+    return { ok: true, json: async () => ({ items: [], hasMore: false, total: 0 }) };
+  };
+  let tree;
+  const render = () => {
+    hooks.rewind();
+    tree = seat({});
+    return tree;
+  };
+  const menu = () => findAll(tree, (n) => n.props['data-dsh-images-seat-menu'])[0];
+  const options = () => findAll(menu(), (n) => n.props['data-dsh-images-seat-option'] !== undefined).map((n) => n.props['data-dsh-images-seat-option']);
+  const trigger = () => findAll(tree, (n) => n.props['data-dsh-images-model-seat'] !== undefined)[0];
+
+  // Nothing until the Host has said which model is in force.
+  hooks.reset();
+  assert.equal(seat({}), null);
+  await flush();
+  render();
+  assert.equal(trigger().props['data-dsh-images-model-seat'], 'oneapi/qwen-image-3.0-pro');
+  assert.match(collect(trigger()).join(''), /oneapi\/qwen-image-3\.0-pro/);
+  assert.match(trigger().props.title, /Image model: oneapi\/qwen-image-3\.0-pro/);
+  assert.equal(menu(), undefined);
+
+  // Open: the models used here, then the provider's image models (not its chat ones), then settings.
+  trigger().props.onClick();
+  render();
+  await flush();
+  render();
+  assert.deepEqual(options(), ['oneapi/qwen-image-3.0-pro', 'sub2api/gpt-image-2.6', 'gpt-image-1', 'qwen-image-3.0-pro']);
+  assert.deepEqual(posts.map((p) => p.path), ['/__dsh_images/models']);
+  const text = collect(menu()).join(' ');
+  assert.match(text, /Used before/);
+  assert.match(text, /From the provider/);
+  assert.ok(findAll(menu(), (n) => n.props['data-dsh-images-seat-settings'])[0]);
+  const current = findAll(menu(), (n) => n.props['data-dsh-images-seat-option'] === 'oneapi/qwen-image-3.0-pro')[0];
+  assert.equal(current.props['aria-selected'], true);
+
+  // Search loosely; an id nobody listed can be used as typed.
+  findAll(menu(), (n) => n.props['data-dsh-images-seat-search'])[0].props.onChange({ target: { value: 'qwen' } });
+  render();
+  assert.deepEqual(options().slice(0, 2), ['oneapi/qwen-image-3.0-pro', 'qwen-image-3.0-pro']);
+  assert.match(collect(menu()).join(' '), /Use “qwen”/);
+
+  // Picking one switches it for every conversation and closes the menu.
+  findAll(menu(), (n) => n.props['data-dsh-images-seat-option'] === 'qwen-image-3.0-pro')[0].props.onClick();
+  await flush();
+  render();
+  assert.equal(menu(), undefined);
+  assert.deepEqual(posts.at(-1), { path: '/__dsh_images/settings', body: { model: 'qwen-image-3.0-pro' } });
+  assert.equal(trigger().props['data-dsh-images-model-seat'], 'qwen-image-3.0-pro');
+
+  // The keyboard: type an id and press Enter. Words with spaces only search.
+  trigger().props.onClick();
+  render();
+  findAll(menu(), (n) => n.props['data-dsh-images-seat-search'])[0].props.onChange({ target: { value: 'no such thing' } });
+  render();
+  assert.deepEqual(options(), []);
+  menu().props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  render();
+  assert.ok(menu(), 'still open');
+  assert.equal(posts.filter((p) => p.path === '/__dsh_images/settings').length, 1);
+  assert.deepEqual(seen.selected, []);
+  findAll(menu(), (n) => n.props['data-dsh-images-seat-search'])[0].props.onChange({ target: { value: 'my-own-model' } });
+  render();
+  assert.deepEqual(options(), ['my-own-model']);
+  const keys = { preventDefault() {}, stopPropagation() {} };
+  menu().props.onKeyDown({ key: 'Enter', ...keys });
+  await flush();
+  render();
+  assert.deepEqual(posts.at(-1).body, { model: 'my-own-model' });
+  assert.equal(trigger().props['data-dsh-images-model-seat'], 'my-own-model');
+
+  // Escape closes without switching.
+  trigger().props.onClick();
+  render();
+  menu().props.onKeyDown({ key: 'ArrowDown', ...keys });
+  menu().props.onKeyDown({ key: 'Escape', ...keys });
+  render();
+  assert.equal(menu(), undefined);
+  assert.equal(posts.filter((p) => p.path === '/__dsh_images/settings').length, 2);
+
+  // The settings row opens the panel with its drawer.
+  trigger().props.onClick();
+  render();
+  findAll(menu(), (n) => n.props['data-dsh-images-seat-settings'])[0].props.onClick();
+  render();
+  assert.equal(menu(), undefined);
+  assert.deepEqual(seen.selected, ['images']);
+  hooks.reset();
+  globalThis.fetch = async (url) => ({ ok: true, json: async () => (String(url) === '/__dsh_images/settings' ? null : { items: [], hasMore: false, total: 0 }) });
+  const opened = panel({});
+  assert.equal(findAll(opened, (n) => n.props['data-dsh-images-drawer']).length, 1, 'the drawer opened with the panel');
+  hooks.runCleanups();
+});
+
+test('the composer hides the image model while generate_image is off, and a refused switch goes back', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const seat = seen.slots.find((s) => s.options.name === 'conversation.input.right').component;
+  let state = { enabled: false, model: 'gpt-image-1', defaultModel: '', used: [] };
+  globalThis.fetch = async (url, init) => {
+    if (init?.method === 'POST') return String(url) === '/__dsh_images/models' ? { ok: false, json: async () => null } : { ok: false, json: async () => null };
+    return { ok: true, json: async () => state };
+  };
+  hooks.reset();
+  seat({});
+  await flush();
+  hooks.rewind();
+  assert.equal(seat({}), null, 'off: no seat');
+
+  // On again, with no model yet: the seat asks for one.
+  state = { enabled: true, model: '', defaultModel: '', used: [] };
+  hooks.reset();
+  seat({});
+  await flush();
+  hooks.rewind();
+  let tree = seat({});
+  let trigger = findAll(tree, (n) => n.props['data-dsh-images-model-seat'] !== undefined)[0];
+  assert.match(collect(trigger).join(''), /Image model/);
+  assert.match(trigger.props.title, /No image model yet/);
+
+  // The provider listing failed, and the Host refused the switch: the model stays as it was.
+  trigger.props.onClick();
+  hooks.rewind();
+  tree = seat({});
+  await flush();
+  hooks.rewind();
+  tree = seat({});
+  const menu = findAll(tree, (n) => n.props['data-dsh-images-seat-menu'])[0];
+  assert.ok(findAll(menu, (n) => n.props['data-dsh-images-seat-list-failed'])[0]);
+  findAll(menu, (n) => n.props['data-dsh-images-seat-search'])[0].props.onChange({ target: { value: 'gpt-image-2' } });
+  hooks.rewind();
+  tree = seat({});
+  findAll(tree, (n) => n.props['data-dsh-images-seat-menu'])[0].props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  await flush();
+  await flush();
+  hooks.rewind();
+  tree = seat({});
+  trigger = findAll(tree, (n) => n.props['data-dsh-images-model-seat'] !== undefined)[0];
+  assert.equal(trigger.props['data-dsh-images-model-seat'], '');
+  assert.match(trigger.props.title, /Could not switch the image model/);
   hooks.runCleanups();
 });
 

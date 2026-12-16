@@ -261,6 +261,16 @@ instructions to itself.
   usage nor appears in any price list. Below it: the state of the LiteLLM price list, with
   **Update**, and how many pictures were made and what they cost, by model.
 
+**Switching the model from the composer.** Every conversation's composer has an image model
+button (🖼 and the model id) just left of the conversation model's picker. Its menu lists the
+models used here first (the one in force is checked, the rest by how recently they drew), then the
+image models your provider lists (read from its `/models` when the menu opens, at most every ten
+minutes). The search field at the top skips letters like the drawer's, and an id the menu does not
+list can be typed and taken with Enter. **Image settings…** at the bottom opens the drawer above.
+It sets the drawer's **Model**: one setting for every conversation, not this one alone. When the
+composer runs short of room it shrinks to its icon, like the conversation model's; after
+`/images off` it is gone.
+
 The same values can be set on the plugin's row in your profile patch (`cordis.patch.yml`); the
 drawer's values take precedence, and clearing a field in the drawer falls back to the row.
 
